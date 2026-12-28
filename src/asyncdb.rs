@@ -1,8 +1,8 @@
 use std::collections::hash_map::HashMap;
 
 use crate::{
-    send_response, send_response_result, AsyncDB, Message, Result, Status, StatusCode, WriteBatch,
-    DB,
+    send_response, send_response_result, AsyncDB, LdbIterator, Message, Result, Status, StatusCode,
+    WriteBatch, DB,
 };
 
 pub(crate) const CHANNEL_BUFFER_SIZE: usize = 32;
@@ -19,6 +19,7 @@ pub(crate) enum Request {
     Flush,
     GetAt { snapshot: SnapshotRef, key: Vec<u8> },
     Get { key: Vec<u8> },
+    ScanPrefix { prefix: Vec<u8>, limit: usize },
     GetSnapshot,
     DropSnapshot { snapshot: SnapshotRef },
     CompactRange { from: Vec<u8>, to: Vec<u8> },
@@ -29,6 +30,7 @@ pub(crate) enum Response {
     OK,
     Error(Status),
     Value(Option<Vec<u8>>),
+    Entries(Vec<(Vec<u8>, Vec<u8>)>),
     Snapshot(SnapshotRef),
 }
 
@@ -137,6 +139,24 @@ impl AsyncDB {
             }),
         }
     }
+    pub async fn scan_prefix(
+        &self,
+        prefix: Vec<u8>,
+        limit: usize,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        let r = self
+            .process_request(Request::ScanPrefix { prefix, limit })
+            .await?;
+        match r {
+            Response::Entries(entries) => Ok(entries),
+            Response::Error(s) => Err(s),
+            _ => Err(Status {
+                code: StatusCode::AsyncError,
+                err: "Wrong response type in AsyncDB.".to_string(),
+            }),
+        }
+    }
+
     pub async fn compact_range(&self, from: Vec<u8>, to: Vec<u8>) -> Result<()> {
         let r = self
             .process_request(Request::CompactRange { from, to })
@@ -205,6 +225,29 @@ impl AsyncDB {
                     let r = db.get(&key).map(|bytes| bytes.to_vec());
                     send_response(message.resp_channel, Response::Value(r));
                 }
+                Request::ScanPrefix { prefix, limit } => match db.new_iter() {
+                    Err(e) => send_response(message.resp_channel, Response::Error(e)),
+                    Ok(mut iter) => {
+                        if prefix.is_empty() {
+                            iter.seek_to_first();
+                        } else {
+                            iter.seek(&prefix);
+                        }
+                        let mut entries = Vec::new();
+                        while iter.valid() && entries.len() < limit {
+                            if let Some((k, v)) = iter.current() {
+                                if !k.starts_with(&prefix) {
+                                    break;
+                                }
+                                entries.push((k.to_vec(), v.to_vec()));
+                            }
+                            if !iter.advance() {
+                                break;
+                            }
+                        }
+                        send_response(message.resp_channel, Response::Entries(entries));
+                    }
+                },
                 Request::GetSnapshot => {
                     snapshots.insert(snapshot_counter, db.get_snapshot());
                     let sref = SnapshotRef(snapshot_counter);

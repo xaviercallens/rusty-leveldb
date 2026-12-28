@@ -19,7 +19,7 @@ pub struct WriteBatch {
 }
 
 impl WriteBatch {
-    pub(crate) fn new() -> WriteBatch {
+    pub fn new() -> WriteBatch {
         let mut v = Vec::with_capacity(128);
         v.resize(HEADER_SIZE, 0);
 
