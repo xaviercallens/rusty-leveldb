@@ -19,6 +19,7 @@ use std::env;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use rusty_leveldb::{AsyncDB, Options, SnapshotRef, WriteBatch};
@@ -213,6 +214,7 @@ pub struct BrokerState {
     write_guard: Mutex<WriteGuardState>,
     snapshots: Mutex<SnapshotRegistry>,
     shutdown: Notify,
+    shutdown_flag: AtomicBool,
 }
 
 impl BrokerState {
@@ -227,7 +229,15 @@ impl BrokerState {
                 handles: HashMap::new(),
             }),
             shutdown: Notify::new(),
+            shutdown_flag: AtomicBool::new(false),
         }
+    }
+
+    /// Signal broker shutdown without lost-wakeup races between `listener.accept()` and `select!`.
+    pub fn request_shutdown(&self) {
+        self.shutdown_flag.store(true, Ordering::Release);
+        self.shutdown.notify_one();
+        self.shutdown.notify_waiters();
     }
 
     fn verify_and_advance_capability(
@@ -543,7 +553,7 @@ impl BrokerState {
                 ) {
                     return format!("ERR {}", code);
                 }
-                self.shutdown.notify_waiters();
+                self.request_shutdown();
                 "OK SHUTDOWN".to_string()
             }
             _ => "ERR UNKNOWN_COMMAND".to_string(),
@@ -582,9 +592,14 @@ pub async fn run_unix_broker(
     fs::set_permissions(socket_path, fs::Permissions::from_mode(0o600))?;
 
     loop {
+        if state.shutdown_flag.load(Ordering::Acquire) {
+            break;
+        }
         tokio::select! {
             _ = state.shutdown.notified() => {
-                break;
+                if state.shutdown_flag.load(Ordering::Acquire) {
+                    break;
+                }
             }
             accepted = listener.accept() => {
                 match accepted {
@@ -672,7 +687,7 @@ async fn main() {
     let state_sig = Arc::clone(&state);
     tokio::spawn(async move {
         let _ = tokio::signal::ctrl_c().await;
-        state_sig.shutdown.notify_waiters();
+        state_sig.request_shutdown();
     });
     if let Err(e) = run_unix_broker(&cfg.socket_path, state).await {
         eprintln!("runux-brain-kv runtime error: {}", e);
