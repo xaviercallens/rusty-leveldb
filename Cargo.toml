@@ -55,4 +55,5 @@ members = [
   "examples/asyncdb-async-std",
   "examples/mcpe",
   "examples/kvserver",
+  "examples/runux-brain-kv",
 ]

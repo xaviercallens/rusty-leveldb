@@ -1,0 +1,11 @@
+[package]
+name = "runux-brain-kv"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "RunuX single-writer capability-gated Unix socket broker for rusty-leveldb (AgoraSwarmHermes Version C 4-Plane Memory)"
+
+[dependencies]
+crc32c = "0.6.8"
+rusty-leveldb = { path = "../../", features = ["asyncdb-tokio"] }
+tokio = { version = "1.39.3", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "signal", "time"] }
